@@ -1,0 +1,42 @@
+# === Datasets de entrada (descargables, no se versionan) ===
+dataset/
+
+# === Salidas generadas por el preprocesamiento y el benchmark ===
+go/datos_procesados/*.csv
+go/datos_procesados/*.json
+go/benchmark/benchmark_resultados.csv
+go/benchmark_full.log
+*.log
+
+# === Binarios compilados ===
+go/bin/
+*.exe
+*.test
+*.out
+
+# === Promela / SPIN ===
+pan
+pan.c
+pan.*
+*.trail
+verificacion_*.txt
+
+# === Configs privadas / locales ===
+CLAUDE.md
+.claudeignore
+.claude/
+
+# === IDE ===
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+
+# === Python (scripts auxiliares) ===
+__pycache__/
+*.pyc
+*.pyo
+
+# === Windows / WSL ===
+*Zone.Identifier*
