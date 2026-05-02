@@ -1,13 +1,3 @@
-// Punto de entrada del modo CONCURRENTE del recomendador híbrido SEACE.
-// Espejo Go del modelo Promela en simulacion.pml: lanza un goroutine para
-// content-based (con Worker Pool interno) y otro para collaborative que
-// corren en paralelo, los sincroniza con sync.WaitGroup, y delega la fusión
-// 60/40 a un módulo que protege el map compartido con sync.Mutex (regla de
-// oro: 1 goroutine a la vez en la zona crítica).
-//
-// Mide el tiempo SOLO del algoritmo (lectura del CSV queda fuera del
-// cronómetro). El speedup es T_secuencial / T_concurrente con el mismo
-// dataset y el mismo nivel de optimización en el inner loop.
 package main
 
 import (
@@ -29,12 +19,9 @@ import (
 
 const (
 	rutaConsolidado    = "../datos_procesados/consolidado.csv"
-	tiempoSecuencial_s = 75.05 // baseline medido localmente para reportar speedup
+	tiempoSecuencial_s = 75.05 
 )
 
-// numWorkers usa runtime.NumCPU() por defecto; configurable por el flag de
-// compilación si quisieras experimentar con números fijos. Se usa para el
-// Worker Pool interno de CalcularContentScoresConcurrente.
 var numWorkers = runtime.NumCPU()
 
 func main() {
@@ -43,7 +30,7 @@ func main() {
 	log.Println("=== RECOMENDADOR CONCURRENTE ===")
 	log.Printf("Workers: %d (runtime.NumCPU())", numWorkers)
 
-	// 1. Lectura FUERA del cronómetro.
+	// Lectura FUERA del cronómetro.
 	log.Println("Leyendo consolidado.csv...")
 	inicioLectura := time.Now()
 	proveedores, convocatorias, err := LeerConsolidado(rutaConsolidado)
@@ -60,12 +47,11 @@ func main() {
 		}
 	}
 
-	// 2. Cronómetro del algoritmo.
+	// Cronómetro del algoritmo.
 	log.Println("=== INICIO DEL ALGORITMO (cronometrado) ===")
 	inicioAlgo := time.Now()
 
-	// 3. Preparación de datos: secuencial inevitablemente, son las
-	//    estructuras compartidas que los workers van a leer (read-only).
+	// Preparación de datos
 	tPrep := time.Now()
 	perfiles := ConstruirPerfilesProveedores(proveedores)
 	tokensConv := TokenizarConvocatorias(convocatorias)
@@ -73,8 +59,7 @@ func main() {
 	log.Printf("preparación: %d perfiles, %d convs únicas, matriz %d en %v",
 		len(perfiles), len(tokensConv), len(matrizCollab), time.Since(tPrep))
 
-	// 4. Fan-out: content-based y collaborative en paralelo.
-	//    Espejo de los procesos ContentWorker y CollabWorker en simulacion.pml.
+	// Fan-out: content-based y collaborative en paralelo.
 	var contentScores []shared.ScoreContent
 	var collabScores []shared.ScoreCollab
 	var wg sync.WaitGroup
@@ -96,7 +81,7 @@ func main() {
 	wg.Wait()
 	log.Printf("fan-out content+collab: %v", time.Since(tFan))
 
-	// 5. Fusión 60/40 con sync.Mutex (regla de oro).
+	// Fusión 60/40 con sync.Mutex (regla de oro).
 	tFu := time.Now()
 	recomendaciones := FusionarScores(contentScores, collabScores)
 	log.Printf("fusión (con mutex): %d recomendaciones en %v",
@@ -104,7 +89,7 @@ func main() {
 
 	duracion := time.Since(inicioAlgo)
 
-	// 6. Resumen + speedup.
+	// Resumen + speedup.
 	log.Println("=== RESULTADO ===")
 	log.Printf("Content scores generados: %d", len(contentScores))
 	log.Printf("Collab scores generados:  %d", len(collabScores))
@@ -116,8 +101,6 @@ func main() {
 	MostrarTop10(recomendaciones, nombresProv)
 }
 
-// LeerConsolidado abre el CSV unificado y reconstruye los structs.
-// Idéntica a la versión secuencial: la lectura no participa del benchmark.
 func LeerConsolidado(ruta string) ([]shared.OrdenCompra, []shared.Convocatoria, error) {
 	f, err := os.Open(ruta)
 	if err != nil {
@@ -187,8 +170,6 @@ func LeerConsolidado(ruta string) ([]shared.OrdenCompra, []shared.Convocatoria, 
 	return ordenes, convs, nil
 }
 
-// MostrarTop10 — idéntica a la del secuencial; permite verificar que las
-// recomendaciones top coincidan entre ambas versiones (correctness).
 func MostrarTop10(recs []shared.Recomendacion, nombres map[string]string) {
 	if len(recs) == 0 {
 		log.Println("(no hay recomendaciones para mostrar)")

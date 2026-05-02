@@ -1,12 +1,6 @@
 // Modelo content-based CONCURRENTE: red N1 del paper Biswas implementada
-// con un Worker Pool de N goroutines que consumen tareas (un proveedor por
-// tarea) y publican scores en un canal de resultados (espejo del proceso
-// ContentWorker en simulacion.pml: las tareas vienen por ch_content y los
-// scores salen por content_scores).
-//
-// Estrategia idéntica al secuencial en el inner loop (sets pre-construidos
-// + Jaccard inline) para que la comparación de tiempos sea pura — la única
-// diferencia entre ambas versiones es la paralelización por RUC.
+// con un Worker Pool de N goroutines 
+
 package main
 
 import (
@@ -19,8 +13,6 @@ import (
 
 const umbralContent = 0.05
 
-// ConstruirPerfilesProveedores — IDÉNTICA al secuencial. Es preparación
-// secuencial inevitable: alimenta los workers con datos read-only.
 func ConstruirPerfilesProveedores(ordenes []shared.OrdenCompra) map[string][]string {
 	cache := make(map[string][]string, 256)
 	tokensPorRuc := make(map[string]map[string]struct{}, len(ordenes)/30)
@@ -55,7 +47,6 @@ func ConstruirPerfilesProveedores(ordenes []shared.OrdenCompra) map[string][]str
 	return result
 }
 
-// TokenizarConvocatorias — IDÉNTICA al secuencial.
 func TokenizarConvocatorias(convs []shared.Convocatoria) map[string][]string {
 	result := make(map[string][]string, 50_000)
 	for _, c := range convs {
@@ -82,16 +73,6 @@ func TokenizarConvocatorias(convs []shared.Convocatoria) map[string][]string {
 	return result
 }
 
-// CalcularContentScoresConcurrente reparte el espacio (proveedor × convocatoria)
-// entre N workers usando el patrón Worker Pool con dos canales:
-//
-//	tareas      → un trabajo por proveedor (RUC + set de tokens)
-//	resultados  → cada score que pasa el umbral
-//
-// Sincronización con sync.WaitGroup. La distribución por RUC garantiza que
-// los workers no comparten estado mutable: cada uno escribe únicamente en
-// el canal de resultados (paralelismo embarazoso, espejo del ContentWorker
-// del Promela que también consume de ch_content sin compartir variables).
 func CalcularContentScoresConcurrente(perfiles, tokensConv map[string][]string, numWorkers int) []shared.ScoreContent {
 	if numWorkers < 1 {
 		numWorkers = 1
@@ -123,7 +104,7 @@ func CalcularContentScoresConcurrente(perfiles, tokensConv map[string][]string, 
 	tareas := make(chan tarea, numWorkers*4)
 	resultados := make(chan shared.ScoreContent, numWorkers*1024)
 
-	// 1. Lanzar Worker Pool.
+	// Lanzar el work pool
 	var wg sync.WaitGroup
 	for w := 0; w < numWorkers; w++ {
 		wg.Add(1)
@@ -166,7 +147,7 @@ func CalcularContentScoresConcurrente(perfiles, tokensConv map[string][]string, 
 		}(w)
 	}
 
-	// 2. Productor: distribuye tareas (un proveedor por tarea) y cierra el canal.
+	//Productor: distribuye tareas (un proveedor por tarea) y cierra el canal
 	go func() {
 		for ruc, s := range perfilesSets {
 			tareas <- tarea{ruc: ruc, set: s}
@@ -174,13 +155,13 @@ func CalcularContentScoresConcurrente(perfiles, tokensConv map[string][]string, 
 		close(tareas)
 	}()
 
-	// 3. Cierre del canal de resultados al terminar todos los workers.
+	// Cierre del canal de resultados al terminar todos los workers
 	go func() {
 		wg.Wait()
 		close(resultados)
 	}()
 
-	// 4. Recolección secuencial (un solo consumidor del canal).
+	// Recolección secuencial (un solo consumidor del canal)
 	scores := make([]shared.ScoreContent, 0, 2_500_000)
 	progreso := 0
 	for r := range resultados {
@@ -193,8 +174,6 @@ func CalcularContentScoresConcurrente(perfiles, tokensConv map[string][]string, 
 	return scores
 }
 
-// stripSufijoR — IDÉNTICA al secuencial. Quita el sufijo "-R<n>" añadido en
-// la replicación para deduplicar convocatorias semánticamente equivalentes.
 func stripSufijoR(codigo string) string {
 	i := strings.LastIndex(codigo, "-R")
 	if i < 0 {

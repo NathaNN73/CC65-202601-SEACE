@@ -1,16 +1,3 @@
-// Fusión CONCURRENTE: capa concatenate_2 del paper Biswas, espejo directo
-// del módulo Fusion en simulacion.pml.
-//
-// Regla de oro: máximo UNA goroutine dentro de la zona crítica. Lo
-// garantiza sync.Mutex; el contador atómico procesosEnCritica replica
-// la variable del Promela y se valida en cada entrada/salida con un
-// log.Fatal si alguna vez se ve > 1 (no debería ocurrir, es el assert
-// de runtime equivalente a `assert(procesos_en_critica <= 1)`).
-//
-// Dos goroutines productoras (una por modelo) escriben en el mismo
-// map[clave]*par; la sección crítica protege ese map y el contador.
-// Tras el wg.Wait() consolidamos los pares en Recomendaciones de forma
-// secuencial (no hay contención porque ya nadie más escribe).
 package main
 
 import (
@@ -28,8 +15,6 @@ const (
 	umbralFusion = 0.05
 )
 
-// FusionarScores combina los scores de los dos modelos con regla de oro
-// y devuelve recomendaciones ordenadas por ScoreFinal descendente.
 func FusionarScores(content []shared.ScoreContent, collab []shared.ScoreCollab) []shared.Recomendacion {
 	type clave struct{ ruc, cod string }
 	type par struct{ content, collab float64 }
@@ -91,9 +76,7 @@ func FusionarScores(content []shared.ScoreContent, collab []shared.ScoreCollab) 
 
 	wg.Wait()
 
-	// Consolidación secuencial: nadie más escribe el map, así que NO se
-	// necesita mutex aquí (espejo del Promela: tras la fusión, los procesos
-	// han terminado y el resultado es de solo lectura).
+	// Consolidación secuencial: nadie más escribe el map, así que NO necesitamos mutex aqui
 	recs := make([]shared.Recomendacion, 0, len(pares))
 	for k, p := range pares {
 		final := pesoContent*p.content + pesoCollab*p.collab
