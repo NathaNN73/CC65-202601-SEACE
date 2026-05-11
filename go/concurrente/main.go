@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/csv"
+	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -22,13 +23,26 @@ const (
 	tiempoSecuencial_s = 75.05 
 )
 
-var numWorkers = runtime.NumCPU()
+// numWorkers controla el tamaño del Worker Pool de CalcularContentScoresConcurrente.
+// Configurable con el flag -workers.
+//
+// Default = 24, valor empírico óptimo identificado en el análisis del
+// punto de inflexión (benchmark/punto_inflexion): 7.96× speedup, vs 7.32×
+// con NumCPU=16. La sobre-asignación moderada (24 workers sobre 16 hilos
+// lógicos) oculta latencias de scheduling y cache misses.
+const workersOptimo = 24
+
+var numWorkers int
 
 func main() {
+	flag.IntVar(&numWorkers, "workers", workersOptimo,
+		"número de workers del Worker Pool (default: 24, óptimo medido)")
+	flag.Parse()
+
 	ajustarCwd()
 
 	log.Println("=== RECOMENDADOR CONCURRENTE ===")
-	log.Printf("Workers: %d (runtime.NumCPU())", numWorkers)
+	log.Printf("Workers: %d (de %d CPUs disponibles)", numWorkers, runtime.NumCPU())
 
 	// Lectura FUERA del cronómetro.
 	log.Println("Leyendo consolidado.csv...")

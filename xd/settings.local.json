@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(/usr/local/go/bin/go build *)",
+      "Bash(echo \"exit=$?\")",
+      "Bash(rm -f /tmp/preproc_test)"
+    ]
+  }
+}
