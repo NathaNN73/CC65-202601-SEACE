@@ -1,17 +1,4 @@
 // Modelo collaborative CONCURRENTE: red N3 (NCF) del paper Biswas.
-//
-// Decisión de diseño OPCIÓN A: NO se paraleliza internamente. Razón:
-//   - En la versión secuencial este modelo tomó 1.40 s sobre 75 s totales
-//     (~2 % del tiempo); el cuello de botella es content-based, no collab.
-//   - Lanzar un Worker Pool aquí añadiría overhead de goroutines y canales
-//     que probablemente excede el ahorro paralelizando 1.4 s.
-//   - El paralelismo "real" lo aporta el fan-out en main.go, donde este
-//     CollabWorker corre EN PARALELO con ContentWorker (espejo de
-//     simulacion.pml: dos procesos independientes que producen scores).
-//
-// El código de las dos funciones es idéntico al de secuencial/collaborative.go
-// para que la comparación de tiempos no se vea afectada por diferencias de
-// algoritmo.
 package main
 
 import (
@@ -25,7 +12,7 @@ const (
 	factorPenalizado = 0.5
 )
 
-// ConstruirMatrizCollab — IDÉNTICA al secuencial.
+
 func ConstruirMatrizCollab(ordenes []shared.OrdenCompra) map[string]map[string]float64 {
 	matriz := make(map[string]map[string]float64, len(ordenes)/30)
 	for _, o := range ordenes {
@@ -42,8 +29,6 @@ func ConstruirMatrizCollab(ordenes []shared.OrdenCompra) map[string]map[string]f
 	return matriz
 }
 
-// CalcularCollabScores — IDÉNTICA al secuencial. Corre dentro del goroutine
-// CollabWorker de main.go, en paralelo a ContentWorker.
 func CalcularCollabScores(matriz map[string]map[string]float64,
 	convocatorias []shared.Convocatoria) []shared.ScoreCollab {
 

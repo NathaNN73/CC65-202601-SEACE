@@ -1,12 +1,3 @@
-// Benchmark del recomendador SEACE: ejecuta los binarios secuencial y
-// concurrente N veces, calcula media truncada (descarta el 20 % superior
-// e inferior), computa speedup y captura uso de memoria pico con
-// /usr/bin/time -v. Genera el reporte de tabla y un CSV con los datos
-// crudos para que el equipo arme las gráficas en Excel.
-//
-// El tiempo se extrae parseando "Tiempo del algoritmo: <duracion>" del
-// output del binario (no incluye lectura del CSV), garantizando que la
-// comparación mida solo el algoritmo, en línea con la regla del profesor.
 package main
 
 import (
@@ -41,16 +32,16 @@ var (
 	flagSinWarmup  = flag.Bool("nowarmup", false, "saltar la ejecución de calentamiento de caché")
 )
 
-// ResultadoEjecucion es el dato de una sola corrida.
+// Dato de una sola corrida.
 type ResultadoEjecucion struct {
 	Modo         string
 	NumEjecucion int
 	Tiempo       time.Duration
-	Memoria      uint64 // bytes — RSS pico tomado con /usr/bin/time -v
+	Memoria      uint64 // bytes
 	NumWorkers   int
 }
 
-// ResumenBenchmark agrega estadísticas sobre N ejecuciones de un modo.
+// Estadísticas sobre N ejecuciones de un modo.
 type ResumenBenchmark struct {
 	Modo           string
 	Ejecuciones    []ResultadoEjecucion
@@ -71,7 +62,7 @@ func main() {
 
 	ajustarCwd()
 
-	// 1. Compilar binarios (a menos que --nocompile).
+	// Compilar los binarios si no se pidió lo contrario, y verificar que existan.
 	if !*flagSinCompile {
 		log.Println("Compilando binarios secuencial y concurrente...")
 		if err := compilarBinarios(); err != nil {
@@ -85,9 +76,7 @@ func main() {
 		log.Fatalf("Binario no encontrado: %s — corre sin --nocompile primero", RUTA_BIN_CONC)
 	}
 
-	// 2. Calentamiento de caché del SO (1 corrida descartada de cada modo).
-	//    Sin esto la primera secuencial paga el costo de cargar el CSV en
-	//    page cache y aparece artificialmente lenta.
+	// Calentar la caché del SO para evitar que la primera corrida de cada modo sea un outlier por falta de caché.
 	if !*flagSinWarmup {
 		log.Println("Calentando caché del SO (1 corrida descartada de cada modo)...")
 		if _, _, err := EjecutarBinario(RUTA_BIN_SEQ); err != nil {
@@ -98,18 +87,18 @@ func main() {
 		}
 	}
 
-	// 3. Bucle de mediciones.
+	// Resultados 
 	log.Println("--- SECUENCIAL ---")
 	resSeq := ejecutarLoop("secuencial", RUTA_BIN_SEQ, *flagN, 1)
 	log.Println("--- CONCURRENTE ---")
 	resConc := ejecutarLoop("concurrente", RUTA_BIN_CONC, *flagN, runtime.NumCPU())
 
-	// 4. Resumen y reporte.
+	// Reporte
 	seqResumen := calcularResumen("secuencial", resSeq)
 	concResumen := calcularResumen("concurrente", resConc)
 	fmt.Println(GenerarReporte(seqResumen, concResumen))
 
-	// 5. CSV con datos crudos.
+	// Guardar csv
 	todos := append([]ResultadoEjecucion{}, resSeq...)
 	todos = append(todos, resConc...)
 	if err := GuardarCSV(todos, RUTA_CSV_REPORTE); err != nil {
@@ -119,8 +108,6 @@ func main() {
 	}
 }
 
-// ejecutarLoop corre el binario indicado n veces, registrando cada resultado.
-// Imprime progreso por línea para que el usuario vea avance en tiempo real.
 func ejecutarLoop(modo, ruta string, n, workers int) []ResultadoEjecucion {
 	res := make([]ResultadoEjecucion, 0, n)
 	for i := 1; i <= n; i++ {
@@ -144,9 +131,6 @@ func ejecutarLoop(modo, ruta string, n, workers int) []ResultadoEjecucion {
 	return res
 }
 
-// EjecutarBinario corre el binario indicado bajo /usr/bin/time -v (si está
-// disponible) para capturar la RSS pico, parsea su salida buscando
-// "Tiempo del algoritmo: ..." y devuelve la duración del algoritmo + RSS.
 func EjecutarBinario(ruta string) (time.Duration, uint64, error) {
 	var stdoutBuf, stderrBuf bytes.Buffer
 	var cmd *exec.Cmd
@@ -190,8 +174,6 @@ func parseMemoriaTime(s string) uint64 {
 	return n * 1024
 }
 
-// compilarBinarios reconstruye los ejecutables secuencial y concurrente
-// con `go build -o ../bin/...` desde el cwd del benchmark (../ apunta a go/).
 func compilarBinarios() error {
 	goBin := encontrarGo()
 	if goBin == "" {
@@ -225,8 +207,6 @@ func encontrarGo() string {
 	return ""
 }
 
-// calcularResumen produce las estadísticas (min, max, mediana, media,
-// media truncada, desv. estándar, RSS pico) sobre un conjunto de corridas.
 func calcularResumen(modo string, ejs []ResultadoEjecucion) ResumenBenchmark {
 	if len(ejs) == 0 {
 		return ResumenBenchmark{Modo: modo}
@@ -261,9 +241,6 @@ func calcularResumen(modo string, ejs []ResultadoEjecucion) ResumenBenchmark {
 	}
 }
 
-// CalcularMediaTruncada descarta el "porcentaje" superior e inferior y
-// promedia el resto. Con 11 ejecuciones y 20%, descarta 2 de cada lado y
-// promedia los 7 del medio.
 func CalcularMediaTruncada(durations []time.Duration, porcentaje int) time.Duration {
 	if len(durations) == 0 {
 		return 0
@@ -285,8 +262,7 @@ func CalcularMediaTruncada(durations []time.Duration, porcentaje int) time.Durat
 	return total / time.Duration(fin-inicio)
 }
 
-// CalcularDesviacionStd computa la desviación estándar muestral
-// sigma = sqrt( sum((x_i - media)^2) / (n-1) ).
+
 func CalcularDesviacionStd(durations []time.Duration, media time.Duration) time.Duration {
 	if len(durations) < 2 {
 		return 0
@@ -300,7 +276,7 @@ func CalcularDesviacionStd(durations []time.Duration, media time.Duration) time.
 	return time.Duration(math.Sqrt(variance))
 }
 
-// GenerarReporte produce la tabla que va al informe Word.
+
 func GenerarReporte(seq, conc ResumenBenchmark) string {
 	var b strings.Builder
 	b.WriteString("\n")
@@ -347,8 +323,6 @@ func formatMem(b uint64) string {
 	return fmt.Sprintf("%.0f MB", float64(b)/1024/1024)
 }
 
-// GuardarCSV escribe modo;num_ejecucion;tiempo_segundos;memoria_mb;num_workers
-// para que el equipo arme las gráficas en Excel.
 func GuardarCSV(resultados []ResultadoEjecucion, ruta string) error {
 	f, err := os.Create(ruta)
 	if err != nil {

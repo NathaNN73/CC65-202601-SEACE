@@ -1,11 +1,3 @@
-// Punto de entrada del PREPROCESAMIENTO: orquesta lectura → limpieza →
-// replicación → escritura del CSV consolidado. Se ejecuta UNA SOLA VEZ
-// antes del benchmark. NO forma parte de la comparación secuencial vs
-// concurrente: el profesor pidió simular el algoritmo del recomendador,
-// no la preparación de los datos.
-//
-// Salida: ../datos_procesados/consolidado.csv con esquema unificado de
-// 12 columnas (wide-table) que combina PERÚ COMPRAS y OSCE.
 package main
 
 import (
@@ -29,15 +21,12 @@ const (
 func main() {
 	inicio := time.Now()
 
-	// Las rutas relativas de lectura.go (../../dataset/...) asumen que el
-	// cwd es go/preprocesamiento/. Esto ajusta el cwd para que funcione
-	// también cuando el usuario invoca `go run ./preprocesamiento/` desde go/.
 	ajustarCwd()
 
 	log.Println("=== PREPROCESAMIENTO SEACE ===")
 	log.Println("Iniciando lectura de datasets...")
 
-	// 1. Lectura
+	// Lectura
 	ordenes, err := LeerOrdenesCompra()
 	if err != nil {
 		log.Fatalf("Error leyendo PERU COMPRAS: %v", err)
@@ -47,31 +36,30 @@ func main() {
 		log.Fatalf("Error leyendo OSCE: %v", err)
 	}
 
-	// 2. Limpieza
+	// Limpieza
 	log.Println("=== LIMPIEZA ===")
 	ordenesLimpias, statsPeru := LimpiarOrdenes(ordenes)
 	ResumenLimpieza(statsPeru, "PERU COMPRAS")
 	convocatoriasLimpias, statsOSCE := LimpiarConvocatorias(convocatorias)
 	ResumenLimpieza(statsOSCE, "OSCE")
 
-	// 3. Calcular factor de replicación sobre la SUMA de ambas fuentes,
-	//    para preservar la proporción original entre ellas.
+	// Calcular factor de replicación sobre la SUMA de ambas fuentes,
 	totalActual := len(ordenesLimpias) + len(convocatoriasLimpias)
 	factor := CalcularFactor(totalActual, objetivoFilas)
 	log.Printf("=== REPLICACIÓN (factor %dx) ===", factor)
 
-	// 4. Replicación
+	// Replicación
 	ordenesFinal := ReplicarOrdenes(ordenesLimpias, factor)
 	convocatoriasFinal := ReplicarConvocatorias(convocatoriasLimpias, factor)
 	ResumenReplicacion(len(ordenesLimpias), len(convocatoriasLimpias), factor)
 
-	// 5. Escritura del CSV consolidado
+	// Escritura del CSV consolidado
 	log.Println("=== ESCRIBIENDO CSV CONSOLIDADO ===")
 	if err := EscribirConsolidado(ordenesFinal, convocatoriasFinal, rutaSalida); err != nil {
 		log.Fatalf("Error escribiendo consolidado: %v", err)
 	}
 
-	// 6. Resumen final
+	// Resumen 
 	duracion := time.Since(inicio)
 	total := len(ordenesFinal) + len(convocatoriasFinal)
 	log.Println("=== COMPLETADO ===")
@@ -84,9 +72,7 @@ func main() {
 	}
 }
 
-// ajustarCwd lleva el directorio de trabajo a go/preprocesamiento/ si el
-// usuario invocó el binario desde go/ (caso típico de `go run ./preprocesamiento/`).
-// Si ya estamos dentro de preprocesamiento/, no hace nada.
+// ajustarCwd lleva el directorio de trabajo a go/preprocesamiento/
 func ajustarCwd() {
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -106,10 +92,6 @@ func ajustarCwd() {
 	}
 }
 
-// EscribirConsolidado vuelca todas las órdenes y convocatorias en un único
-// CSV con esquema unificado de 12 columnas (separador ';', UTF-8). Crea la
-// carpeta destino si no existe. El CSV resultante alimenta directamente al
-// recomendador (secuencial y concurrente).
 func EscribirConsolidado(ordenes []shared.OrdenCompra, convocatorias []shared.Convocatoria, ruta string) error {
 	if err := os.MkdirAll(filepath.Dir(ruta), 0o755); err != nil {
 		return fmt.Errorf("creando directorio %s: %w", filepath.Dir(ruta), err)
@@ -160,9 +142,6 @@ func EscribirConsolidado(ordenes []shared.OrdenCompra, convocatorias []shared.Co
 	return nil
 }
 
-// filaDesdeOrden mapea una OrdenCompra al esquema unificado de 12 columnas.
-// Los campos que no aplican a PERÚ COMPRAS (descripcion, departamento)
-// quedan vacíos.
 func filaDesdeOrden(o shared.OrdenCompra) []string {
 	fechaStr := ""
 	if !o.FechaFormalizacion.IsZero() {
@@ -184,10 +163,6 @@ func filaDesdeOrden(o shared.OrdenCompra) []string {
 	}
 }
 
-// filaDesdeConvocatoria mapea una Convocatoria al esquema unificado.
-// Los campos que no aplican a OSCE (ruc_proveedor, proveedor, categoria)
-// quedan vacíos. Para descripcion se prefiere DescripcionItem; si está
-// vacío se cae a DescripcionProceso.
 func filaDesdeConvocatoria(c shared.Convocatoria) []string {
 	fechaStr := ""
 	if !c.FechaConvocatoria.IsZero() {
