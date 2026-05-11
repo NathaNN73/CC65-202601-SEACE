@@ -1,0 +1,2 @@
+num_ejecucion,tiempo_algoritmo_s,tiempo_wall_s,user_time_s,sys_time_s,cpu_percent,mem_pico_kb,mem_pico_mb,ctx_voluntary,ctx_involuntary,page_faults_minor
+1,11.9532,14.2903,115.6400,8.7600,870,1188784,1160.92,49886,3645,663195
