@@ -1,18 +1,18 @@
-// Benchmark SOLO del binario CONCURRENTE.
+// Benchmark SOLO del binario CONCURRENTE — versión RESILIENTE.
+//
+// Cambios vs versión previa:
+//   - Escribe el CSV CRUDO FILA POR FILA con flush después de cada corrida.
+//     Si el SO/WSL crashea, los datos hasta esa corrida quedan en disco.
+//   - Flag -resume: si el CSV ya existe, continúa desde donde quedó.
 //
 // Por indicación del profesor: el benchmark del concurrente corre EN UN
-// ARCHIVO SEPARADO del secuencial, para evitar que una sola corrida mezcle
-// los dos modos. Acá se ejecutan 100 corridas (configurable con -n) del
-// binario concurrente y se reporta: tiempo del algoritmo, memoria pico
-// (RSS), uso de CPU (%), tiempo de usuario, tiempo de sistema y
-// estadísticas de scheduling.
+// ARCHIVO SEPARADO del secuencial. Acá se ejecutan 100 corridas
+// (configurable con -n) del binario concurrente y se reporta tiempo,
+// memoria pico (RSS), uso de CPU (%), user/sys time y context switches.
 //
-// Por defecto usa runtime.NumCPU() workers (el binario lo elige internamente
-// salvo que se pase -workers; acá invocamos sin flag para que use NumCPU).
-//
-// Genera dos archivos en benchmark/:
-//   concurrente_crudo.csv     — una fila por corrida con todas las métricas
-//   concurrente_resumen.csv   — estadísticas agregadas
+// Salidas en benchmark/:
+//   concurrente_crudo.csv     (se actualiza después de cada corrida)
+//   concurrente_resumen.csv   (se actualiza al final con stats agregadas)
 package main
 
 import (
@@ -20,6 +20,7 @@ import (
 	"encoding/csv"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"math"
 	"os"
@@ -43,10 +44,10 @@ const (
 var (
 	flagN         = flag.Int("n", NUM_EJECUCIONES_DEFAULT, "número de corridas")
 	flagSinWarmup = flag.Bool("nowarmup", false, "saltar la corrida de calentamiento")
-	flagWorkers   = flag.Int("workers", 0, "workers a usar en el binario concurrente (0 = default NumCPU)")
+	flagResume    = flag.Bool("resume", false, "continuar desde un CSV existente (skipea corridas ya hechas)")
+	flagWorkers   = flag.Int("workers", 0, "workers a usar en el binario concurrente (0 = default del binario)")
 )
 
-// ResultadoEjecucion captura TODAS las métricas de una sola corrida.
 type ResultadoEjecucion struct {
 	NumEjecucion    int
 	TiempoAlgoritmo time.Duration
@@ -58,6 +59,7 @@ type ResultadoEjecucion struct {
 	CtxVoluntary    uint64
 	CtxInvoluntary  uint64
 	PageFaultsMinor uint64
+	WorkersReales   uint64 // workers que reporta el binario en su output
 }
 
 func main() {
@@ -65,14 +67,13 @@ func main() {
 	log.Println("==========================================")
 	log.Println("=== BENCHMARK — SOLO MODO CONCURRENTE ===")
 	log.Println("==========================================")
-	log.Printf("Corridas: %d", *flagN)
+	log.Printf("Corridas objetivo: %d", *flagN)
 	log.Printf("Truncado: %d%% top + %d%% bottom para la media truncada", PORCENTAJE_TRUNCADO, PORCENTAJE_TRUNCADO)
 	if *flagWorkers > 0 {
 		log.Printf("Workers en el binario: %d (forzado por flag)", *flagWorkers)
 	} else {
-		log.Printf("Workers en el binario: default runtime.NumCPU() = %d", runtime.NumCPU())
+		log.Printf("Workers en el binario: el default que tenga el binario (CPUs disponibles del sistema: %d)", runtime.NumCPU())
 	}
-	log.Printf("Tiempo estimado: %.0f min (≈ %.1f s por corrida)", float64(*flagN)*14.0/60.0, 14.0)
 	log.Println()
 
 	ajustarCwd()
@@ -81,18 +82,77 @@ func main() {
 		log.Fatalf("No se encontró %s. Compilá primero: go build -o bin/concurrente ./concurrente/", RUTA_BINARIO)
 	}
 
-	if !*flagSinWarmup {
+	// === SETUP CSV INCREMENTAL ===
+	if err := os.MkdirAll("benchmark", 0o755); err != nil {
+		log.Fatalf("No se pudo crear benchmark/: %v", err)
+	}
+
+	var resultadosPrevios []ResultadoEjecucion
+	corridasYaHechas := 0
+	existeCSV := false
+	if _, err := os.Stat(RUTA_CSV_CRUDO); err == nil {
+		existeCSV = true
+		resultadosPrevios = leerCSVCrudo(RUTA_CSV_CRUDO)
+		corridasYaHechas = len(resultadosPrevios)
+	}
+
+	if existeCSV && !*flagResume {
+		log.Fatalf("⚠️  El CSV %s ya existe con %d corridas.\n"+
+			"   Para CONTINUAR desde donde quedó:  agregá el flag -resume\n"+
+			"   Para EMPEZAR DE CERO:               borralo manualmente (rm %s)",
+			RUTA_CSV_CRUDO, corridasYaHechas, RUTA_CSV_CRUDO)
+	}
+
+	var csvFile *os.File
+	var err error
+	if existeCSV {
+		csvFile, err = os.OpenFile(RUTA_CSV_CRUDO, os.O_APPEND|os.O_WRONLY, 0o644)
+		log.Printf("RESUME: ya hay %d corridas en %s. Continuando desde la %d.",
+			corridasYaHechas, RUTA_CSV_CRUDO, corridasYaHechas+1)
+	} else {
+		csvFile, err = os.Create(RUTA_CSV_CRUDO)
+		log.Printf("Creando CSV nuevo: %s", RUTA_CSV_CRUDO)
+	}
+	if err != nil {
+		log.Fatalf("Error abriendo CSV: %v", err)
+	}
+	defer csvFile.Close()
+
+	csvWriter := csv.NewWriter(csvFile)
+	if !existeCSV {
+		csvWriter.Write([]string{
+			"num_ejecucion", "tiempo_algoritmo_s", "tiempo_wall_s",
+			"user_time_s", "sys_time_s", "cpu_percent",
+			"mem_pico_kb", "mem_pico_mb",
+			"ctx_voluntary", "ctx_involuntary", "page_faults_minor",
+		})
+		csvWriter.Flush()
+	}
+
+	startFrom := corridasYaHechas + 1
+	if startFrom > *flagN {
+		log.Printf("✓ Ya tenés %d corridas (objetivo %d). Nada que hacer.", corridasYaHechas, *flagN)
+		generarResumen(resultadosPrevios)
+		return
+	}
+
+	tiempoEstimadoMin := float64(*flagN-corridasYaHechas) * 14.0 / 60.0
+	log.Printf("Faltan %d corridas. Tiempo estimado: %.0f min", *flagN-corridasYaHechas, tiempoEstimadoMin)
+	log.Println()
+
+	if !*flagSinWarmup && !existeCSV {
 		log.Println("Calentando caché del SO (1 corrida descartada)...")
 		if _, err := EjecutarBinario(RUTA_BINARIO, 0); err != nil {
 			log.Printf("[WARN] warmup falló: %v", err)
 		}
+		log.Println()
 	}
 
-	log.Println()
-	log.Printf("--- Iniciando %d corridas del binario concurrente ---", *flagN)
-	resultados := make([]ResultadoEjecucion, 0, *flagN)
+	// === BUCLE PRINCIPAL — escribe al CSV en cada iteración ===
+	log.Printf("--- Corriendo corridas %d a %d ---", startFrom, *flagN)
+	nuevosResultados := make([]ResultadoEjecucion, 0, *flagN-corridasYaHechas)
 	tInicioTotal := time.Now()
-	for i := 1; i <= *flagN; i++ {
+	for i := startFrom; i <= *flagN; i++ {
 		r, err := EjecutarBinario(RUTA_BINARIO, i)
 		if err != nil {
 			log.Printf("[ERROR] corrida %d falló: %v", i, err)
@@ -100,46 +160,143 @@ func main() {
 		}
 		log.Printf("  Corrida %d/%d: %v  |  CPU %d%%  |  RSS %.0f MB",
 			i, *flagN, r.TiempoAlgoritmo, r.CPUPercent, float64(r.MemPicoKB)/1024)
-		resultados = append(resultados, r)
-	}
-	log.Printf("--- Fin de %d corridas. Tiempo total: %v ---", *flagN, time.Since(tInicioTotal))
+		nuevosResultados = append(nuevosResultados, r)
 
-	if len(resultados) == 0 {
+		// ESCRITURA INCREMENTAL — esto es lo que evita perder data si crashea
+		csvWriter.Write(filaCSV(r))
+		csvWriter.Flush()
+	}
+	log.Printf("--- Fin de corridas. Tiempo total: %v ---", time.Since(tInicioTotal))
+
+	todos := append(resultadosPrevios, nuevosResultados...)
+	if len(todos) == 0 {
 		log.Fatal("Ninguna corrida exitosa.")
 	}
+	generarResumen(todos)
+}
 
-	resumen := calcularResumen(resultados)
-	fmt.Println(GenerarReporte(resumen, len(resultados)))
-
-	if err := GuardarCSVCrudo(resultados, RUTA_CSV_CRUDO); err != nil {
-		log.Printf("[WARN] error guardando crudo: %v", err)
-	} else {
-		log.Printf("CSV de datos crudos:    %s", RUTA_CSV_CRUDO)
-	}
-	if err := GuardarCSVResumen(resumen, len(resultados), RUTA_CSV_RESUMEN); err != nil {
-		log.Printf("[WARN] error guardando resumen: %v", err)
-	} else {
-		log.Printf("CSV de estadísticas:    %s", RUTA_CSV_RESUMEN)
+func filaCSV(r ResultadoEjecucion) []string {
+	return []string{
+		strconv.Itoa(r.NumEjecucion),
+		fmt.Sprintf("%.4f", r.TiempoAlgoritmo.Seconds()),
+		fmt.Sprintf("%.4f", r.TiempoWall.Seconds()),
+		fmt.Sprintf("%.4f", r.UserTime),
+		fmt.Sprintf("%.4f", r.SysTime),
+		strconv.FormatUint(r.CPUPercent, 10),
+		strconv.FormatUint(r.MemPicoKB, 10),
+		fmt.Sprintf("%.2f", float64(r.MemPicoKB)/1024),
+		strconv.FormatUint(r.CtxVoluntary, 10),
+		strconv.FormatUint(r.CtxInvoluntary, 10),
+		strconv.FormatUint(r.PageFaultsMinor, 10),
 	}
 }
 
-// EjecutarBinario corre el binario bajo /usr/bin/time -v y devuelve todas
-// las métricas. Si flagWorkers > 0, pasa -workers=N al binario.
+func leerCSVCrudo(ruta string) []ResultadoEjecucion {
+	f, err := os.Open(ruta)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	r := csv.NewReader(f)
+	r.FieldsPerRecord = -1
+	if _, err := r.Read(); err != nil {
+		return nil
+	}
+	var res []ResultadoEjecucion
+	for {
+		rec, err := r.Read()
+		if err == io.EOF {
+			break
+		}
+		if err != nil || len(rec) < 11 {
+			continue
+		}
+		n, _ := strconv.Atoi(rec[0])
+		tAlgo, _ := strconv.ParseFloat(rec[1], 64)
+		tWall, _ := strconv.ParseFloat(rec[2], 64)
+		userT, _ := strconv.ParseFloat(rec[3], 64)
+		sysT, _ := strconv.ParseFloat(rec[4], 64)
+		cpu, _ := strconv.ParseUint(rec[5], 10, 64)
+		memKB, _ := strconv.ParseUint(rec[6], 10, 64)
+		ctxV, _ := strconv.ParseUint(rec[8], 10, 64)
+		ctxI, _ := strconv.ParseUint(rec[9], 10, 64)
+		pf, _ := strconv.ParseUint(rec[10], 10, 64)
+		res = append(res, ResultadoEjecucion{
+			NumEjecucion:    n,
+			TiempoAlgoritmo: time.Duration(tAlgo * float64(time.Second)),
+			TiempoWall:      time.Duration(tWall * float64(time.Second)),
+			UserTime:        userT,
+			SysTime:         sysT,
+			CPUPercent:      cpu,
+			MemPicoKB:       memKB,
+			CtxVoluntary:    ctxV,
+			CtxInvoluntary:  ctxI,
+			PageFaultsMinor: pf,
+		})
+	}
+	return res
+}
+
+func generarResumen(todos []ResultadoEjecucion) {
+	resumen := calcularResumen(todos)
+	fmt.Println(GenerarReporte(resumen, len(todos)))
+
+	// Determinar workers reales: prioridad al flag; si no, moda de WorkersReales
+	// reportada por el binario; si tampoco, fallback a NumCPU.
+	workersUsados := *flagWorkers
+	if workersUsados == 0 {
+		workersUsados = int(modaWorkersReales(todos))
+	}
+	if workersUsados == 0 {
+		workersUsados = runtime.NumCPU()
+	}
+
+	if err := GuardarCSVResumen(resumen, len(todos), workersUsados, RUTA_CSV_RESUMEN); err != nil {
+		log.Printf("[WARN] error guardando resumen: %v", err)
+	} else {
+		log.Printf("CSV resumen: %s", RUTA_CSV_RESUMEN)
+	}
+	log.Printf("CSV crudo  : %s", RUTA_CSV_CRUDO)
+}
+
+// modaWorkersReales devuelve el valor más frecuente de WorkersReales entre
+// las corridas. Si todas reportan el mismo número (caso normal), eso es el
+// valor; si varía, gana el más común.
+func modaWorkersReales(rs []ResultadoEjecucion) uint64 {
+	cuenta := make(map[uint64]int)
+	for _, r := range rs {
+		if r.WorkersReales > 0 {
+			cuenta[r.WorkersReales]++
+		}
+	}
+	var moda uint64
+	var maxCount int
+	for k, c := range cuenta {
+		if c > maxCount {
+			moda = k
+			maxCount = c
+		}
+	}
+	return moda
+}
+
 func EjecutarBinario(ruta string, numCorrida int) (ResultadoEjecucion, error) {
 	var stdoutBuf, stderrBuf bytes.Buffer
-	var args []string
-	if _, err := os.Stat("/usr/bin/time"); err == nil {
-		args = append(args, "-v", ruta)
-	}
-	if *flagWorkers > 0 {
-		args = append(args, fmt.Sprintf("-workers=%d", *flagWorkers))
-	}
 	var cmd *exec.Cmd
-	if len(args) > 0 && args[0] == "-v" {
-		cmd = exec.Command("/usr/bin/time", args...)
-	} else if *flagWorkers > 0 {
+
+	useTime := false
+	if _, err := os.Stat("/usr/bin/time"); err == nil {
+		useTime = true
+	}
+
+	switch {
+	case useTime && *flagWorkers > 0:
+		cmd = exec.Command("/usr/bin/time", "-v", ruta, fmt.Sprintf("-workers=%d", *flagWorkers))
+	case useTime:
+		cmd = exec.Command("/usr/bin/time", "-v", ruta)
+	case *flagWorkers > 0:
 		cmd = exec.Command(ruta, fmt.Sprintf("-workers=%d", *flagWorkers))
-	} else {
+	default:
 		cmd = exec.Command(ruta)
 	}
 	cmd.Stdout = &stdoutBuf
@@ -169,6 +326,7 @@ func EjecutarBinario(ruta string, numCorrida int) (ResultadoEjecucion, error) {
 		CtxVoluntary:    extraerUint(rxCtxVol, stderrBuf.String()),
 		CtxInvoluntary:  extraerUint(rxCtxInv, stderrBuf.String()),
 		PageFaultsMinor: extraerUint(rxPageFaults, stderrBuf.String()),
+		WorkersReales:   extraerUint(rxWorkers, salida),
 	}, nil
 }
 
@@ -181,6 +339,7 @@ var (
 	rxCtxVol     = regexp.MustCompile(`Voluntary context switches:\s*(\d+)`)
 	rxCtxInv     = regexp.MustCompile(`Involuntary context switches:\s*(\d+)`)
 	rxPageFaults = regexp.MustCompile(`Minor \(reclaiming a frame\) page faults:\s*(\d+)`)
+	rxWorkers    = regexp.MustCompile(`Workers:\s*(\d+)\s*\(de\s*\d+\s*CPUs`)
 )
 
 func parseAlgoritmoTime(salida string) (time.Duration, error) {
@@ -321,8 +480,6 @@ func GenerarReporte(r ResumenEstadistico, n int) string {
 	b.WriteString(fmt.Sprintf("Corridas exitosas: %d\n", n))
 	if *flagWorkers > 0 {
 		b.WriteString(fmt.Sprintf("Workers usados:    %d (forzado por flag)\n", *flagWorkers))
-	} else {
-		b.WriteString(fmt.Sprintf("Workers usados:    %d (default NumCPU)\n", runtime.NumCPU()))
 	}
 	b.WriteString("\n")
 	b.WriteString("--- TIEMPO DEL ALGORITMO ---\n")
@@ -352,45 +509,7 @@ func formatD(d time.Duration) string {
 	return fmt.Sprintf("%.3fs", d.Seconds())
 }
 
-func GuardarCSVCrudo(rs []ResultadoEjecucion, ruta string) error {
-	if err := os.MkdirAll("benchmark", 0o755); err != nil {
-		return err
-	}
-	f, err := os.Create(ruta)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	w := csv.NewWriter(f)
-	w.Write([]string{
-		"num_ejecucion", "tiempo_algoritmo_s", "tiempo_wall_s",
-		"user_time_s", "sys_time_s", "cpu_percent",
-		"mem_pico_kb", "mem_pico_mb",
-		"ctx_voluntary", "ctx_involuntary", "page_faults_minor",
-	})
-	for _, r := range rs {
-		w.Write([]string{
-			strconv.Itoa(r.NumEjecucion),
-			fmt.Sprintf("%.4f", r.TiempoAlgoritmo.Seconds()),
-			fmt.Sprintf("%.4f", r.TiempoWall.Seconds()),
-			fmt.Sprintf("%.4f", r.UserTime),
-			fmt.Sprintf("%.4f", r.SysTime),
-			strconv.FormatUint(r.CPUPercent, 10),
-			strconv.FormatUint(r.MemPicoKB, 10),
-			fmt.Sprintf("%.2f", float64(r.MemPicoKB)/1024),
-			strconv.FormatUint(r.CtxVoluntary, 10),
-			strconv.FormatUint(r.CtxInvoluntary, 10),
-			strconv.FormatUint(r.PageFaultsMinor, 10),
-		})
-	}
-	w.Flush()
-	return w.Error()
-}
-
-func GuardarCSVResumen(r ResumenEstadistico, n int, ruta string) error {
-	if err := os.MkdirAll("benchmark", 0o755); err != nil {
-		return err
-	}
+func GuardarCSVResumen(r ResumenEstadistico, n int, workersUsados int, ruta string) error {
 	f, err := os.Create(ruta)
 	if err != nil {
 		return err
@@ -399,11 +518,7 @@ func GuardarCSVResumen(r ResumenEstadistico, n int, ruta string) error {
 	w := csv.NewWriter(f)
 	w.Write([]string{"metrica", "valor"})
 	w.Write([]string{"corridas", strconv.Itoa(n)})
-	workers := runtime.NumCPU()
-	if *flagWorkers > 0 {
-		workers = *flagWorkers
-	}
-	w.Write([]string{"workers", strconv.Itoa(workers)})
+	w.Write([]string{"workers", strconv.Itoa(workersUsados)})
 	w.Write([]string{"tiempo_min_s", fmt.Sprintf("%.4f", r.TiempoMin.Seconds())})
 	w.Write([]string{"tiempo_max_s", fmt.Sprintf("%.4f", r.TiempoMax.Seconds())})
 	w.Write([]string{"tiempo_mediana_s", fmt.Sprintf("%.4f", r.TiempoMediana.Seconds())})
